@@ -1,6 +1,17 @@
+import logging
+import secrets
+
 from pydantic_settings import BaseSettings
-from pydantic import ConfigDict
+from pydantic import ConfigDict, model_validator
 from typing import List
+
+logger = logging.getLogger(__name__)
+
+_INSECURE_DEFAULTS = {
+    "change-me-in-production-at-least-32-characters",
+    "secret",
+    "changeme",
+}
 
 
 class Settings(BaseSettings):
@@ -32,11 +43,26 @@ class Settings(BaseSettings):
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
 
-#    ESKIZ_EMAIL: str = "dturgunboyev635@gmail.com"
-# ESKIZ_PASSWORD: str = "lPuZ3K3flbK35ORubVTyvKUagTzg79vxxlqV2ipf"
-# ESKIZ_SENDER: str = "4546"
+    ESKIZ_EMAIL: str = ""
+    ESKIZ_PASSWORD: str = ""
+    ESKIZ_SENDER: str = "4546"
 
     ALLOWED_ORIGINS: str = "http://localhost:3000,http://localhost:5173"
+
+    @model_validator(mode="after")
+    def _warn_insecure_secret(self) -> "Settings":
+        if self.SECRET_KEY in _INSECURE_DEFAULTS:
+            if self.DEBUG:
+                logger.warning(
+                    "SECRET_KEY is using an insecure default! "
+                    "Set a strong SECRET_KEY in .env before deploying to production."
+                )
+            else:
+                raise ValueError(
+                    "Insecure SECRET_KEY detected in non-debug mode. "
+                    "Set SECRET_KEY to a strong random value (e.g. `python -c \"import secrets; print(secrets.token_urlsafe(64))\"`)."
+                )
+        return self
 
     @property
     def allowed_origins_list(self) -> List[str]:

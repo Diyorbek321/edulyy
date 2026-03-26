@@ -1,10 +1,27 @@
 import os
 import uuid
+import logging
 import aiofiles
 from pathlib import Path
 from typing import Optional
-from fastapi import UploadFile
+from fastapi import UploadFile, HTTPException
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg"}
+
+
+def _validate_file(file: UploadFile, allowed_extensions: set[str] | None = None) -> str:
+    """Validate file and return sanitized extension."""
+    ext = Path(file.filename).suffix.lower() if file.filename else ".bin"
+    if allowed_extensions and ext not in allowed_extensions:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File type '{ext}' not allowed. Allowed: {', '.join(allowed_extensions)}",
+        )
+    return ext
 
 
 async def save_upload_local(file: UploadFile, folder: str = "uploads") -> str:
@@ -16,9 +33,17 @@ async def save_upload_local(file: UploadFile, folder: str = "uploads") -> str:
     filename = f"{uuid.uuid4()}{ext}"
     filepath = upload_dir / filename
 
-    async with aiofiles.open(filepath, "wb") as out_file:
-        content = await file.read()
-        await out_file.write(content)
+    try:
+        async with aiofiles.open(filepath, "wb") as out_file:
+            content = await file.read()
+            if len(content) > MAX_FILE_SIZE:
+                raise HTTPException(status_code=400, detail="File too large (max 10MB)")
+            await out_file.write(content)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to save file locally: {e}")
+        raise HTTPException(status_code=500, detail="File upload failed")
 
     return f"/{settings.UPLOAD_DIR}/{folder}/{filename}"
 
