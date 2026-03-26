@@ -5,11 +5,31 @@ from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 import os
 import logging
+import sys
+
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.api.v1.router import api_router
 
-logging.basicConfig(level=logging.INFO)
+# ─── Production Logging ──────────────────────────────────────────────────────
+LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
+LOG_LEVEL = logging.DEBUG if settings.DEBUG else logging.INFO
+
+logging.basicConfig(
+    level=LOG_LEVEL,
+    format=LOG_FORMAT,
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+    ],
+)
+# Quieten noisy libraries in production
+if not settings.DEBUG:
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,6 +68,10 @@ All endpoints (except `/auth/login`) require a Bearer JWT token.
     redoc_url="/redoc",
     lifespan=lifespan,
 )
+
+# ─── Rate Limiting ────────────────────────────────────────────────────────────
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # ─── CORS ─────────────────────────────────────────────────────────────────────
 app.add_middleware(
