@@ -96,7 +96,7 @@ async def calculate_salary(
         existing.bonus = 0
         existing.deductions = 0
         existing.notes = f"{total_students} ta talaba • {len(teacher.groups)} ta guruh"
-        await db.commit()
+        await db.flush()
         await db.refresh(existing)
         return existing
 
@@ -115,9 +115,10 @@ async def calculate_salary(
         notes=f"{total_students} ta talaba • {len(teacher.groups)} ta guruh",
     )
     db.add(salary)
-    await db.commit()
+    await db.flush()
     await db.refresh(salary)
     return salary
+
 
 @router.post("", response_model=SalaryOut, status_code=201)
 async def confirm_salary(

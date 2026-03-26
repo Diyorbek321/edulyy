@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_,delete
+from sqlalchemy import select, and_
 from uuid import UUID
 from typing import Optional
 import json
+import logging
 from datetime import datetime, timezone
 
 from app.db.session import get_db, AsyncSessionLocal
@@ -13,7 +14,9 @@ from app.schemas.schemas import (
     AddMemberRequest, MessageCreate, MessageOut,
 )
 from app.api.deps import get_current_user, require_admin_or_teacher
-from app.core.security import decode_token   # <--- Eng muhim qator!
+from app.core.security import decode_token
+
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -28,7 +31,7 @@ class ConnectionManager:
         if chat_id not in self.active_connections:
             self.active_connections[chat_id] = []
         self.active_connections[chat_id].append(websocket)
-        print(f"[WS] New connection to chat {chat_id}. Total: {len(self.active_connections[chat_id])}")
+        logger.info(f"[WS] New connection to chat {chat_id}. Total: {len(self.active_connections[chat_id])}")
 
     def disconnect(self, websocket: WebSocket, chat_id: str):
         if chat_id in self.active_connections:
@@ -36,11 +39,11 @@ class ConnectionManager:
                 self.active_connections[chat_id].remove(websocket)
             if not self.active_connections[chat_id]:
                 del self.active_connections[chat_id]
-            print(f"[WS] Disconnected from chat {chat_id}")
+            logger.info(f"[WS] Disconnected from chat {chat_id}")
 
     async def broadcast(self, chat_id: str, message: dict):
         if chat_id not in self.active_connections:
-            print(f"[WS] No active connections for chat {chat_id}")
+            logger.debug(f"[WS] No active connections for chat {chat_id}")
             return
 
         dead_connections = []
@@ -48,7 +51,7 @@ class ConnectionManager:
             try:
                 await websocket.send_text(json.dumps(message))
             except Exception as e:
-                print(f"[WS] Failed to send to one client: {e}")
+                logger.warning(f"[WS] Failed to send to one client: {e}")
                 dead_connections.append(websocket)
 
         # O'lik connectionlarni tozalash
@@ -63,7 +66,7 @@ manager = ConnectionManager()
 async def websocket_chat(websocket: WebSocket, chat_id: str):
     token = websocket.query_params.get("token")
     if not token:
-        print("[WS] Token missing")
+        logger.warning("[WS] Token missing")
         await websocket.close(code=4001, reason="Token missing")
         return
 
@@ -71,9 +74,9 @@ async def websocket_chat(websocket: WebSocket, chat_id: str):
     try:
         payload = decode_token(token)
         sender_id = UUID(payload.get("sub"))
-        print(f"[WS] Token decoded successfully → User: {sender_id}")
+        logger.info(f"[WS] Token decoded successfully for user: {sender_id}")
     except Exception as e:
-        print(f"[WS] Token decode FAILED: {e}")
+        logger.warning(f"[WS] Token decode failed: {e}")
         await websocket.close(code=4003, reason="Invalid token")
         return
 
@@ -89,24 +92,26 @@ async def websocket_chat(websocket: WebSocket, chat_id: str):
                 )
             )
             if not result.scalar_one_or_none():
-                print(f"[WS] User {sender_id} is NOT member of chat {chat_id}")
+                logger.warning(f"[WS] User {sender_id} is NOT member of chat {chat_id}")
                 await websocket.close(code=4004, reason="Not a member")
                 return
     except Exception as e:
-        print(f"[WS] Membership check error: {e}")
+        logger.error(f"[WS] Membership check error: {e}")
         await websocket.close(code=1011, reason="Database error")
         return
 
-    # Ulash
     await manager.connect(websocket, chat_id)
-    print(f"[WS] ✅ SUCCESS: User {sender_id} connected to chat {chat_id}")
+    logger.info(f"[WS] User {sender_id} connected to chat {chat_id}")
 
     try:
         while True:
             data = await websocket.receive_text()
-            msg_data = json.loads(data)
+            try:
+                msg_data = json.loads(data)
+            except json.JSONDecodeError:
+                continue
             text = msg_data.get("text", "").strip()
-            if not text:
+            if not text or len(text) > 2000:
                 continue
 
             # DB ga yozish
@@ -130,88 +135,16 @@ async def websocket_chat(websocket: WebSocket, chat_id: str):
                 }
 
             await manager.broadcast(chat_id, payload)
-            print(f"[WS] Message broadcasted to chat {chat_id} | Text: {text[:50]}...")
+            logger.info(f"[WS] Message broadcasted to chat {chat_id}")
 
     except WebSocketDisconnect:
-        print(f"[WS] User {sender_id} disconnected")
+        logger.info(f"[WS] User {sender_id} disconnected from chat {chat_id}")
+        manager.disconnect(websocket, chat_id)
+    except json.JSONDecodeError:
+        logger.warning(f"[WS] Invalid JSON received in chat {chat_id}")
         manager.disconnect(websocket, chat_id)
     except Exception as e:
-        print(f"[WS] Error in websocket: {e}")
-        manager.disconnect(websocket, chat_id)
-    token = websocket.query_params.get("token")
-    if not token:
-        await websocket.close(code=4001, reason="Token missing")
-        return
-
-    # Tokenni decode qilish
-    try:
-        payload = decode_token(token)
-        sender_id = UUID(payload.get("sub"))
-        print(f"[WS] Token decoded successfully for user: {sender_id}")
-    except Exception as e:
-        print(f"[WS] Token decode error: {e}")
-        await websocket.close(code=4003, reason="Invalid token")
-        return
-
-    # Membership tekshirish
-    try:
-        async with AsyncSessionLocal() as db:
-            member_result = await db.execute(
-                select(ChatMember).where(
-                    and_(ChatMember.chat_id == UUID(chat_id), ChatMember.user_id == sender_id)
-                )
-            )
-            if not member_result.scalar_one_or_none():
-                print(f"[WS] User {sender_id} is not a member of chat {chat_id}")
-                await websocket.close(code=4004, reason="Not a member of this chat")
-                return
-    except Exception as e:
-        print(f"[WS] Membership check error: {e}")
-        await websocket.close(code=1011, reason="Internal server error")
-        return
-
-    await manager.connect(websocket, chat_id)
-
-    try:
-        while True:
-            data = await websocket.receive_text()
-            try:
-                msg_data = json.loads(data)
-                text = msg_data.get("text", "").strip()
-                if not text or len(text) > 2000:
-                    continue
-            except json.JSONDecodeError:
-                continue
-
-            # Xabarni DB ga saqlash
-            async with AsyncSessionLocal() as db:
-                message = Message(
-                    chat_id=UUID(chat_id),
-                    sender_id=sender_id,
-                    text=text,
-                )
-                db.add(message)
-                await db.commit()
-                await db.refresh(message)
-
-                broadcast_payload = {
-                    "id": str(message.id),
-                    "chat_id": str(message.chat_id),
-                    "sender_id": str(message.sender_id),
-                    "text": message.text,
-                    "created_at": message.created_at.isoformat(),
-                    "is_edited": False,
-                }
-
-            # Broadcast qilish
-            await manager.broadcast(chat_id, broadcast_payload)
-            print(f"[WS] Message broadcasted to chat {chat_id}")
-
-    except WebSocketDisconnect:
-        print(f"[WS] User {sender_id} disconnected from chat {chat_id}")
-        manager.disconnect(websocket, chat_id)
-    except Exception as e:
-        print(f"[WS] Unexpected error in chat {chat_id}: {e}")
+        logger.error(f"[WS] Unexpected error in chat {chat_id}: {e}")
         manager.disconnect(websocket, chat_id)
 
 # ─── REST Chat Endpoints ──────────────────────────────────────────────────────

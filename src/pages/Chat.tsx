@@ -3,7 +3,7 @@ import { Search, Plus, Send, Users, UserPlus, MessageCircle, Info, Trash2, Refre
 import { Header } from '@/src/components/Header';
 import { cn } from '@/src/lib/utils';
 import { Modal } from '@/src/components/Modal';
-import { api } from '@/src/lib/api';
+import { api, WS_BASE_URL } from '@/src/lib/api';
 import { useAuth } from '@/src/contexts/AuthContext';
 
 interface Chat {
@@ -104,7 +104,7 @@ const connectWs = (chatId: string) => {
     ws.current.close();
   }
 
-  const wsUrl = `ws://localhost:8000/api/v1/chats/ws/${chatId}?token=${token}`;
+  const wsUrl = `${WS_BASE_URL}/chats/ws/${chatId}?token=${token}`;
   console.log("🔌 WebSocket ulanishga urinmoqda:", wsUrl);
 
   try {

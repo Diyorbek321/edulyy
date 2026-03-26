@@ -105,10 +105,11 @@ def get_sms_status(sms_id: str) -> dict:
 
 
 async def send_bulk_sms(recipients: List[str], body: str) -> List[dict]:
+    import asyncio
     results = []
     for phone in recipients:
         try:
-            result = send_sms(phone, body)
+            result = await asyncio.to_thread(send_sms, phone, body)
             results.append({"phone": phone, **result, "error": None})
         except Exception as e:
             results.append({"phone": phone, "status": "failed", "error": str(e)})
